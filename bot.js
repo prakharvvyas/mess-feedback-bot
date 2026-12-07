@@ -588,8 +588,8 @@ async function processSingleMeal(frame, meal, dialogState) {
 
 (async () => {
     // Replace these with your exact mess coordinates from Google Maps
-    const MESS_LAT = 25.172743;
-    const MESS_LNG = 75.914441;
+    const MESS_LAT = 25.172760;
+    const MESS_LNG = 75.913848;
 
     const browser = await chromium.launch({ headless: true });
     const context = await browser.newContext({
