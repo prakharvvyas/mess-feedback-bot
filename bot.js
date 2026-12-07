@@ -6,12 +6,31 @@ const PASSWORD = process.env.PORTAL_PASSWORD;
 const MESS_LAT = 25.172760;
 const MESS_LNG = 75.913848;
 
+const DAILY_RATINGS = {
+    Monday: 4,
+    Tuesday: 3,
+    Wednesday: 3,
+    Thursday: 4,
+    Friday: 3,
+    Saturday: 3,
+    Sunday: 5
+};
+
 if (!STUDENT_ID || !PASSWORD) {
     console.error('Missing PORTAL_STUDENT_ID or PORTAL_PASSWORD secrets.');
     process.exit(1);
 }
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function getTodayRatingIST() {
+    const dayName = new Intl.DateTimeFormat('en-US', {
+        weekday: 'long',
+        timeZone: 'Asia/Kolkata'
+    }).format(new Date());
+    const stars = DAILY_RATINGS[dayName] || 3;
+    return { dayName, stars };
+}
 
 function classifyMessage(msg) {
     const text = String(msg || '').trim();
@@ -378,7 +397,7 @@ async function openMessFeedback(page, frame) {
     throw new Error('Could not open Mess Feedback form.');
 }
 
-async function processSingleMeal(frame, meal, dialogState) {
+async function processSingleMeal(frame, meal, dialogState, targetStars) {
     const readyStart = Date.now();
     let targetVal = null;
     while (Date.now() - readyStart < 35000) {
@@ -454,7 +473,7 @@ async function processSingleMeal(frame, meal, dialogState) {
             await wait(300);
             continue;
         }
-        const curCount = await frame.evaluate(() => {
+        const curCount = await frame.evaluate((rating) => {
             const isVisible = (el) => {
                 if (!el || !el.isConnected) return false;
                 const s = window.getComputedStyle(el);
@@ -473,9 +492,9 @@ async function processSingleMeal(frame, meal, dialogState) {
                     (c) => /^(i|span|label|svg|a|li)$/i.test(c.tagName) || /star|rate|rating/i.test(c.className || '') || /[★☆]/.test(c.textContent || '')
                 );
             });
-            const dataThree = [...document.querySelectorAll('[data-rating="3"], [data-value="3"], [data-star="3"]')].filter(isVisible);
-            return Math.max(radioGroups.size, starContainers.length, dataThree.length);
-        });
+            const dataTarget = [...document.querySelectorAll(`[data-rating="${rating}"], [data-value="${rating}"], [data-star="${rating}"]`)].filter(isVisible);
+            return Math.max(radioGroups.size, starContainers.length, dataTarget.length);
+        }, targetStars);
         if (curCount > 0 && curCount === prevCount) {
             stableCount = curCount;
             break;
@@ -485,7 +504,7 @@ async function processSingleMeal(frame, meal, dialogState) {
     }
     if (stableCount === 0) return 'NO_STARS';
 
-    const fillResult = await frame.evaluate((expectedMealVal) => {
+    const fillResult = await frame.evaluate(({ expectedMealVal, rating }) => {
         const isVisible = (el) => {
             if (!el || !el.isConnected) return false;
             const s = window.getComputedStyle(el);
@@ -495,6 +514,8 @@ async function processSingleMeal(frame, meal, dialogState) {
         const applyStars = () => {
             let count = 0;
             const handled = new Set();
+            const targetStr = String(rating);
+            const targetIdx = rating - 1;
 
             const radioGroups = {};
             document.querySelectorAll('input[type="radio"]').forEach((r) => {
@@ -502,8 +523,8 @@ async function processSingleMeal(frame, meal, dialogState) {
                 (radioGroups[key] = radioGroups[key] || []).push(r);
             });
             Object.values(radioGroups).forEach((radios) => {
-                if (radios.length < 3) return;
-                const target = radios.find((r) => r.value === '3') || radios[2];
+                if (radios.length < rating) return;
+                const target = radios.find((r) => r.value === targetStr) || radios[targetIdx];
                 if (target) {
                     if (!target.checked) {
                         target.click();
@@ -530,15 +551,15 @@ async function processSingleMeal(frame, meal, dialogState) {
             });
             containers.forEach((box) => {
                 const kids = [...box.children].filter(isVisible);
-                if (kids[2]) {
-                    kids[2].scrollIntoView({ behavior: 'instant', block: 'center' });
-                    kids[2].click();
+                if (kids[targetIdx]) {
+                    kids[targetIdx].scrollIntoView({ behavior: 'instant', block: 'center' });
+                    kids[targetIdx].click();
                     handled.add(box);
                     count++;
                 }
             });
 
-            document.querySelectorAll('[data-rating="3"], [data-value="3"], [data-star="3"]').forEach((el) => {
+            document.querySelectorAll(`[data-rating="${rating}"], [data-value="${rating}"], [data-star="${rating}"]`).forEach((el) => {
                 if (!isVisible(el)) return;
                 for (const h of handled) {
                     if (h.contains(el)) return;
@@ -576,14 +597,14 @@ async function processSingleMeal(frame, meal, dialogState) {
             (s) => isVisible(s) && [...s.options].some((o) => /breakfast|lunch|dinner/i.test(o.text + ' ' + o.value))
         );
         return { starred, cbOk, mealStillSelected: Boolean(sel && sel.value === expectedMealVal) };
-    }, targetVal);
+    }, { expectedMealVal: targetVal, rating: targetStars });
 
     if (!fillResult.mealStillSelected) return 'SELECT_FAILED';
     await waitForDomQuiet(frame, 450, 2500);
 
     const ackBefore = dialogState.count;
     const submitTime = Date.now();
-    console.log(`Submitting ${meal.name} (3★ x ${fillResult.starred}, location: ${fillResult.cbOk})...`);
+    console.log(`Submitting ${meal.name} (${targetStars}★ x ${fillResult.starred}, location: ${fillResult.cbOk})...`);
 
     const clickedSubmit = await frame.evaluate(() => {
         const isVisible = (el) => {
@@ -670,6 +691,9 @@ async function processSingleMeal(frame, meal, dialogState) {
 }
 
 (async () => {
+    const { dayName, stars } = getTodayRatingIST();
+    console.log(`Today (IST): ${dayName} -> Applying ${stars}★ to every section.`);
+
     const browser = await chromium.launch({ headless: true });
     const context = await browser.newContext({
         timezoneId: 'Asia/Kolkata',
@@ -706,24 +730,24 @@ async function processSingleMeal(frame, meal, dialogState) {
 
         for (const meal of meals) {
             await injectGeolocation(page, MESS_LAT, MESS_LNG);
-            let result = await processSingleMeal(frame, meal, dialogState);
+            let result = await processSingleMeal(frame, meal, dialogState, stars);
 
             for (let retry = 1; retry <= 2 && ['SELECT_FAILED', 'NO_STARS', 'RETRY_NEEDED'].includes(result); retry++) {
                 console.log(`Retrying ${meal.name} (${retry}/2)...`);
                 await clearAnyModal(frame);
                 await waitForDomQuiet(frame, 1000, 5000);
                 await injectGeolocation(page, MESS_LAT, MESS_LNG);
-                result = await processSingleMeal(frame, meal, dialogState);
+                result = await processSingleMeal(frame, meal, dialogState, stars);
             }
 
             if (result === 'OK' || result === 'ALREADY_DONE') {
-                console.log(`✅ ${meal.name}: ${result}`);
+                console.log(`✅ ${meal.name} (${stars}★): ${result}`);
             } else {
                 throw new Error(`${meal.name} failed with status: ${result}`);
             }
         }
 
-        console.log('🎉 All 4 meals submitted successfully!');
+        console.log(`🎉 All 4 meals submitted successfully with ${stars}★ (${dayName})!`);
     } catch (err) {
         console.error('❌ Run failed:', err.message);
         await page.screenshot({ path: 'error-screenshot.png', fullPage: true }).catch(() => {});
