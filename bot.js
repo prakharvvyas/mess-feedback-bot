@@ -587,14 +587,61 @@ async function processSingleMeal(frame, meal, dialogState) {
 }
 
 (async () => {
+    // Replace these with your exact mess coordinates from Google Maps
+    const MESS_LAT = 25.172743;
+    const MESS_LNG = 75.914441;
+
     const browser = await chromium.launch({ headless: true });
-    // Set IST timezone so the portal's default date matches India time
     const context = await browser.newContext({
         timezoneId: 'Asia/Kolkata',
         locale: 'en-IN',
-        viewport: { width: 1280, height: 900 }
+        viewport: { width: 1280, height: 900 },
+        permissions: ['geolocation'],
+        geolocation: { latitude: MESS_LAT, longitude: MESS_LNG, accuracy: 20 }
     });
+    await context.grantPermissions(['geolocation']);
+
+    // Ensure nested Google Apps Script iframes also receive the coordinates
+    await context.addInitScript(({ lat, lng }) => {
+        const makePos = () => ({
+            coords: {
+                latitude: lat,
+                longitude: lng,
+                accuracy: 18,
+                altitude: null,
+                altitudeAccuracy: null,
+                heading: null,
+                speed: null
+            },
+            timestamp: Date.now()
+        });
+        const geo = {
+            getCurrentPosition(success) {
+                if (typeof success === 'function') setTimeout(() => success(makePos()), 50);
+            },
+            watchPosition(success) {
+                if (typeof success === 'function') setTimeout(() => success(makePos()), 50);
+                return 1;
+            },
+            clearWatch() {}
+        };
+        if (navigator.geolocation) {
+            try {
+                navigator.geolocation.getCurrentPosition = geo.getCurrentPosition;
+                navigator.geolocation.watchPosition = geo.watchPosition;
+                navigator.geolocation.clearWatch = geo.clearWatch;
+            } catch {}
+        }
+        try {
+            Object.defineProperty(Navigator.prototype, 'geolocation', {
+                get: () => geo,
+                configurable: true
+            });
+        } catch {}
+    }, { lat: MESS_LAT, lng: MESS_LNG });
+
     const page = await context.newPage();
+
 
     const dialogState = { count: 0, lastMsg: '' };
     page.on('dialog', async (dialog) => {
