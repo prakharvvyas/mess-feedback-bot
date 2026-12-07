@@ -3,6 +3,8 @@ const { chromium } = require('playwright');
 const PORTAL_URL = 'https://script.google.com/macros/s/AKfycby2a7aa0FdJBFtJmgPqi6N_rxff2TnXm510CiN7uphqvfc9z-yFjvyawzzMr9J5Wf8T/exec';
 const STUDENT_ID = process.env.PORTAL_STUDENT_ID;
 const PASSWORD = process.env.PORTAL_PASSWORD;
+const MESS_LAT = 25.172760;
+const MESS_LNG = 75.913848;
 
 if (!STUDENT_ID || !PASSWORD) {
     console.error('Missing PORTAL_STUDENT_ID or PORTAL_PASSWORD secrets.');
@@ -20,7 +22,6 @@ function classifyMessage(msg) {
     return 'UNKNOWN';
 }
 
-// Find the nested Google Apps Script iframe containing the actual portal UI
 async function getPortalFrame(page, timeoutMs = 45000) {
     const start = Date.now();
     while (Date.now() - start < timeoutMs) {
@@ -162,431 +163,7 @@ async function getPageState(frame) {
     }).catch(() => ({ onLogin: false, hasMealSelect: false, mealValue: '', hasSubmit: false, cbChecked: null, busy: true }));
 }
 
-async function login(page) {
-    let frame = await getPortalFrame(page);
-    console.log('Portal frame found. Starting login...');
-
-    // Wait for centers dropdown to populate
-    const start = Date.now();
-    let centerSelected = false;
-    while (Date.now() - start < 40000) {
-        centerSelected = await frame.evaluate(() => {
-            const selects = document.querySelectorAll('select');
-            if (selects.length < 2) return false;
-            const c = selects[0];
-            const opt = [...c.options].find((o) => /kota/i.test(o.value + ' ' + o.text));
-            if (!opt) return false;
-            c.value = opt.value;
-            c.dispatchEvent(new Event('input', { bubbles: true }));
-            c.dispatchEvent(new Event('change', { bubbles: true }));
-            return true;
-        });
-        if (centerSelected) break;
-        await wait(400);
-    }
-    if (!centerSelected) throw new Error('Center dropdown did not load.');
-    console.log('Center selected. Waiting for student list...');
-
-    // Wait for student ID to load
-    const stuStart = Date.now();
-    let stuSelected = false;
-    while (Date.now() - stuStart < 40000) {
-        stuSelected = await frame.evaluate((studentId) => {
-            const selects = document.querySelectorAll('select');
-            if (selects.length < 2) return false;
-            const s = selects[1];
-            const opt = [...s.options].find((o) => o.text.includes(studentId) || o.value.includes(studentId));
-            if (!opt) return false;
-            s.value = opt.value;
-            s.dispatchEvent(new Event('input', { bubbles: true }));
-            s.dispatchEvent(new Event('change', { bubbles: true }));
-            return true;
-        }, STUDENT_ID);
-        if (stuSelected) break;
-        await wait(350);
-    }
-    if (!stuSelected) throw new Error(`Student ID ${STUDENT_ID} not found.`);
-    console.log('Student selected. Entering password and logging in...');
-
-    await waitForDomQuiet(frame, 500, 3000);
-
-    await frame.evaluate((pwd) => {
-        const passInput = document.querySelector('input[type="password"]');
-        if (!passInput) throw new Error('Password field missing');
-        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
-        if (setter) setter.call(passInput, pwd);
-        else passInput.value = pwd;
-        passInput.dispatchEvent(new Event('input', { bubbles: true }));
-        passInput.dispatchEvent(new Event('change', { bubbles: true }));
-
-        const form = passInput.closest('form');
-        const btns = [...(form || document).querySelectorAll('button, input[type="submit"], input[type="button"]')];
-        const loginBtn = btns.find((b) => /login|sign\s*in/i.test((b.textContent || b.value || '').trim())) || btns[btns.length - 1];
-        if (loginBtn) loginBtn.click();
-    }, PASSWORD);
-
-    // Wait for login page to transition to dashboard
-    const loginStart = Date.now();
-    let fallbackUsed = false;
-    while (Date.now() - loginStart < 35000) {
-        const state = await getPageState(frame);
-        if (!state.onLogin) {
-            console.log('Logged in successfully.');
-            return frame;
-        }
-        if (!fallbackUsed && Date.now() - loginStart > 6000 && !state.busy) {
-            fallbackUsed = true;
-            await frame.evaluate(() => {
-                const passInput = document.querySelector('input[type="password"]');
-                const form = passInput?.closest('form');
-                if (form && typeof form.requestSubmit === 'function') form.requestSubmit();
-            }).catch(() => {});
-        }
-        await wait(400);
-    }
-    throw new Error('Login timed out — check password or portal availability.');
-}
-
-async function openMessFeedback(page, frame) {
-    console.log('Opening Mess Feedback...');
-    const start = Date.now();
-    let lastClick = 0;
-
-    while (Date.now() - start < 35000) {
-        frame = await getPortalFrame(page, 15000);
-        const state = await getPageState(frame);
-        if (state.hasMealSelect) {
-            console.log('Mess Feedback form is open.');
-            await waitForDomQuiet(frame, 700, 4000);
-            return frame;
-        }
-
-        if (!state.busy && Date.now() - lastClick > 3000) {
-            const clicked = await frame.evaluate(() => {
-                const isVisible = (el) => {
-                    if (!el || !el.isConnected) return false;
-                    const s = window.getComputedStyle(el);
-                    if (s.display === 'none' || s.visibility === 'hidden' || s.opacity === '0') return false;
-                    const r = el.getBoundingClientRect();
-                    return r.width > 0 && r.height > 0;
-                };
-                const matches = [...document.querySelectorAll('button, a, div, span, li, p, h1, h2, h3, h4, td')]
-                    .filter((el) => isVisible(el) && /mess\s*feedback/i.test((el.textContent || '').trim()) && el.textContent.trim().length < 80)
-                    .sort((a, b) => a.textContent.length - b.textContent.length);
-
-                if (matches.length === 0) return false;
-                const target = matches[0];
-                const clickable = target.closest('button, a, [onclick], [role="button"], .card, .btn, .nav-item, li') || target;
-                clickable.scrollIntoView({ behavior: 'instant', block: 'center' });
-                clickable.click();
-                return true;
-            }).catch(() => false);
-
-            if (clicked) lastClick = Date.now();
-        }
-        await wait(500);
-    }
-    throw new Error('Could not open Mess Feedback form.');
-}
-
-async function processSingleMeal(frame, meal, dialogState) {
-    // 1. Wait until form is idle and target meal option is available
-    const readyStart = Date.now();
-    let targetVal = null;
-    while (Date.now() - readyStart < 35000) {
-        await clearAnyModal(frame);
-        const state = await getPageState(frame);
-        if (!state.busy && state.hasMealSelect && state.hasSubmit) {
-            targetVal = await frame.evaluate((pattern) => {
-                const re = new RegExp(pattern, 'i');
-                const isVisible = (el) => el && el.isConnected && el.getBoundingClientRect().width > 0;
-                const sel = [...document.querySelectorAll('select')].find(
-                    (s) => isVisible(s) && [...s.options].some((o) => /breakfast|lunch|dinner/i.test(o.text + ' ' + o.value))
-                );
-                if (!sel) return null;
-                const opt = [...sel.options].find((o) => !o.disabled && re.test(o.text.trim() + ' ' + o.value.trim()));
-                return opt ? opt.value : null;
-            }, meal.pattern);
-            if (targetVal !== null) break;
-        }
-        await wait(300);
-    }
-    if (targetVal === null) return 'NO_OPTION';
-
-    await waitForDomQuiet(frame, 700, 4000);
-
-    // 2. Select meal and confirm it sticks
-    const selectAckBefore = dialogState.count;
-    for (let attempt = 0; attempt < 6; attempt++) {
-        await frame.evaluate((val) => {
-            const isVisible = (el) => el && el.isConnected && el.getBoundingClientRect().width > 0;
-            const sel = [...document.querySelectorAll('select')].find(
-                (s) => isVisible(s) && [...s.options].some((o) => /breakfast|lunch|dinner/i.test(o.text + ' ' + o.value))
-            );
-            if (!sel) return;
-            const opt = [...sel.options].find((o) => o.value === val);
-            if (!opt) return;
-            sel.focus();
-            sel.value = opt.value;
-            sel.selectedIndex = opt.index;
-            opt.selected = true;
-            sel.dispatchEvent(new Event('input', { bubbles: true }));
-            sel.dispatchEvent(new Event('change', { bubbles: true }));
-        }, targetVal);
-
-        // Wait for any busy state & DOM quiet
-        const waitBusy = Date.now();
-        while (Date.now() - waitBusy < 15000) {
-            const st = await getPageState(frame);
-            if (!st.busy) break;
-            await wait(250);
-        }
-        await waitForDomQuiet(frame, 700, 5000);
-
-        if (dialogState.count > selectAckBefore && classifyMessage(dialogState.lastMsg) === 'ALREADY_DONE') {
-            return 'ALREADY_DONE';
-        }
-        const modalAfterSelect = await clearAnyModal(frame);
-        if (modalAfterSelect.clickedAny && classifyMessage(modalAfterSelect.text) === 'ALREADY_DONE') {
-            return 'ALREADY_DONE';
-        }
-
-        const stAfter = await getPageState(frame);
-        if (stAfter.mealValue === targetVal && !stAfter.busy) break;
-    }
-
-    const stCheck = await getPageState(frame);
-    if (stCheck.mealValue !== targetVal) return 'SELECT_FAILED';
-
-    // 3. Wait until rating sections count stabilizes across 2 checks
-    let prevCount = 0;
-    let stableCount = 0;
-    const starWaitStart = Date.now();
-    while (Date.now() - starWaitStart < 15000) {
-        const st = await getPageState(frame);
-        if (st.busy) {
-            prevCount = 0;
-            await wait(300);
-            continue;
-        }
-        const curCount = await frame.evaluate(() => {
-            const isVisible = (el) => {
-                if (!el || !el.isConnected) return false;
-                const s = window.getComputedStyle(el);
-                return s.display !== 'none' && s.visibility !== 'hidden' && el.getBoundingClientRect().width > 0;
-            };
-            const radioGroups = new Set();
-            document.querySelectorAll('input[type="radio"]').forEach((r) => {
-                radioGroups.add(r.name || r.closest('div, td, li, fieldset')?.id || r);
-            });
-            const starContainers = [...document.querySelectorAll('div, ul, span, td, p')].filter((el) => {
-                if (!isVisible(el)) return false;
-                if (el.querySelector('select, input[type="text"], input[type="checkbox"], input[type="radio"], button')) return false;
-                const kids = [...el.children].filter(isVisible);
-                if (kids.length !== 5) return false;
-                return kids.every(
-                    (c) => /^(i|span|label|svg|a|li)$/i.test(c.tagName) || /star|rate|rating/i.test(c.className || '') || /[★☆]/.test(c.textContent || '')
-                );
-            });
-            const dataThree = [...document.querySelectorAll('[data-rating="3"], [data-value="3"], [data-star="3"]')].filter(isVisible);
-            return Math.max(radioGroups.size, starContainers.length, dataThree.length);
-        });
-        if (curCount > 0 && curCount === prevCount) {
-            stableCount = curCount;
-            break;
-        }
-        prevCount = curCount;
-        await wait(400);
-    }
-    if (stableCount === 0) return 'NO_STARS';
-
-    // 4. Rate all sections 3 stars & check mess location, with pre-submit integrity check
-    const fillResult = await frame.evaluate((expectedMealVal) => {
-        const isVisible = (el) => {
-            if (!el || !el.isConnected) return false;
-            const s = window.getComputedStyle(el);
-            return s.display !== 'none' && s.visibility !== 'hidden' && el.getBoundingClientRect().width > 0;
-        };
-
-        const applyStars = () => {
-            let count = 0;
-            const handled = new Set();
-
-            const radioGroups = {};
-            document.querySelectorAll('input[type="radio"]').forEach((r) => {
-                const key = r.name || r.closest('div, td, li, fieldset')?.id || 'g_' + Math.random();
-                (radioGroups[key] = radioGroups[key] || []).push(r);
-            });
-            Object.values(radioGroups).forEach((radios) => {
-                if (radios.length < 3) return;
-                const target = radios.find((r) => r.value === '3') || radios[2];
-                if (target) {
-                    if (!target.checked) {
-                        target.click();
-                        if (!target.checked && target.labels?.[0]) target.labels[0].click();
-                        if (!target.checked) {
-                            target.checked = true;
-                            target.dispatchEvent(new Event('change', { bubbles: true }));
-                        }
-                    }
-                    const box = target.closest('div, ul, span, td, p');
-                    if (box) handled.add(box);
-                    count++;
-                }
-            });
-
-            const containers = [...document.querySelectorAll('div, ul, span, td, p')].filter((el) => {
-                if (handled.has(el) || !isVisible(el)) return false;
-                if (el.querySelector('select, input[type="text"], input[type="checkbox"], input[type="radio"], button')) return false;
-                const kids = [...el.children].filter(isVisible);
-                if (kids.length !== 5) return false;
-                return kids.every(
-                    (c) => /^(i|span|label|svg|a|li)$/i.test(c.tagName) || /star|rate|rating/i.test(c.className || '') || /[★☆]/.test(c.textContent || '')
-                );
-            });
-            containers.forEach((box) => {
-                const kids = [...box.children].filter(isVisible);
-                if (kids[2]) {
-                    kids[2].scrollIntoView({ behavior: 'instant', block: 'center' });
-                    kids[2].click();
-                    handled.add(box);
-                    count++;
-                }
-            });
-
-            document.querySelectorAll('[data-rating="3"], [data-value="3"], [data-star="3"]').forEach((el) => {
-                if (!isVisible(el)) return;
-                for (const h of handled) if (h.contains(el)) return;
-                el.click();
-                count++;
-            });
-
-            return count;
-        };
-
-        const starred = applyStars();
-
-        // Check mess location checkbox
-        let cbOk = false;
-        const checkboxes = [...document.querySelectorAll('input[type="checkbox"]')];
-        const cb = checkboxes.find((c) => {
-            const ctx = (c.closest('label, div, p, li, span')?.textContent || '') + ' ' + (c.id || '') + ' ' + (c.name || '');
-            return /mess|location|confirm/i.test(ctx);
-        }) || checkboxes[0];
-
-        if (cb) {
-            if (!cb.checked) {
-                cb.click();
-                if (!cb.checked && cb.labels?.[0]) cb.labels[0].click();
-                if (!cb.checked) {
-                    cb.checked = true;
-                    cb.dispatchEvent(new Event('input', { bubbles: true }));
-                    cb.dispatchEvent(new Event('change', { bubbles: true }));
-                }
-            }
-            cbOk = cb.checked;
-        }
-
-        const sel = [...document.querySelectorAll('select')].find(
-            (s) => isVisible(s) && [...s.options].some((o) => /breakfast|lunch|dinner/i.test(o.text + ' ' + o.value))
-        );
-        return { starred, cbOk, mealStillSelected: Boolean(sel && sel.value === expectedMealVal) };
-    }, targetVal);
-
-    if (!fillResult.mealStillSelected) return 'SELECT_FAILED';
-    await waitForDomQuiet(frame, 450, 2500);
-
-    // 5. Click Submit ONCE and dynamically wait up to 60s for real server confirmation
-    const ackBefore = dialogState.count;
-    const submitTime = Date.now();
-    console.log(`Submitting ${meal.name} (3★ x ${fillResult.starred}, location: ${fillResult.cbOk})...`);
-
-    const clickedSubmit = await frame.evaluate(() => {
-        const isVisible = (el) => {
-            if (!el || !el.isConnected) return false;
-            const s = window.getComputedStyle(el);
-            return s.display !== 'none' && s.visibility !== 'hidden' && el.getBoundingClientRect().width > 0;
-        };
-        const candidates = [...document.querySelectorAll('button, input[type="submit"], input[type="button"], a.btn, [role="button"]')].filter(isVisible);
-        const btn =
-            candidates.find((b) => /submit\s*feedback/i.test((b.textContent || b.value || '').trim())) ||
-            candidates.find((b) => /^submit$/i.test((b.textContent || b.value || '').trim())) ||
-            candidates.find((b) => /submit/i.test((b.textContent || b.value || '').trim()));
-        if (!btn || btn.disabled) return false;
-        btn.scrollIntoView({ behavior: 'instant', block: 'center' });
-        btn.click();
-        return true;
-    });
-
-    if (!clickedSubmit) return 'NO_SUBMIT_BTN';
-
-    let sawBusy = false;
-    let outcome = 'TIMEOUT';
-
-    while (Date.now() - submitTime < 60000) {
-        await wait(300);
-        const elapsedMs = Date.now() - submitTime;
-
-        if (dialogState.count > ackBefore) {
-            const cls = classifyMessage(dialogState.lastMsg);
-            outcome = cls === 'ERROR' ? 'RETRY_NEEDED' : cls === 'ALREADY_DONE' ? 'ALREADY_DONE' : 'OK';
-            break;
-        }
-
-        const modal = await clearAnyModal(frame);
-        if (modal.clickedAny) {
-            const cls = classifyMessage(modal.text);
-            outcome = cls === 'ERROR' ? 'RETRY_NEEDED' : cls === 'ALREADY_DONE' ? 'ALREADY_DONE' : 'OK';
-            break;
-        }
-
-        const st = await getPageState(frame);
-        if (st.busy) sawBusy = true;
-
-        const silentReset = st.cbChecked === false || (st.hasMealSelect && st.mealValue !== targetVal);
-        if (!st.busy && silentReset && elapsedMs > 1000) {
-            outcome = 'OK';
-            break;
-        }
-
-        if (sawBusy && !st.busy && elapsedMs > 1500) {
-            await wait(1000);
-            if (dialogState.count > ackBefore) {
-                const cls = classifyMessage(dialogState.lastMsg);
-                outcome = cls === 'ERROR' ? 'RETRY_NEEDED' : cls === 'ALREADY_DONE' ? 'ALREADY_DONE' : 'OK';
-                break;
-            }
-            const postModal = await clearAnyModal(frame);
-            if (postModal.clickedAny) {
-                const cls = classifyMessage(postModal.text);
-                outcome = cls === 'ERROR' ? 'RETRY_NEEDED' : cls === 'ALREADY_DONE' ? 'ALREADY_DONE' : 'OK';
-                break;
-            }
-            outcome = 'OK';
-            break;
-        }
-
-        if (!sawBusy && elapsedMs >= 10000 && st.hasSubmit && st.mealValue === targetVal) {
-            outcome = 'RETRY_NEEDED';
-            break;
-        }
-    }
-
-    // 6. Post-submit settle cooldown before touching next meal
-    await clearAnyModal(frame);
-    const coolStart = Date.now();
-    while (Date.now() - coolStart < 20000) {
-        const st = await getPageState(frame);
-        if (!st.busy) break;
-        await wait(300);
-    }
-    await waitForDomQuiet(frame, 1000, 8000);
-    await clearAnyModal(frame);
-
-    return outcome;
-}
-
-(async function injectGeolocation(page, lat, lng) {
+async function injectGeolocation(page, lat, lng) {
     let patchedFrames = 0;
     for (const f of page.frames()) {
         try {
@@ -677,10 +254,422 @@ async function processSingleMeal(frame, meal, dialogState) {
     console.log(`Geolocation active on ${patchedFrames} frame(s).`);
 }
 
-(async () => {
-    const MESS_LAT = 25.172760;
-    const MESS_LNG = 75.913848;
+async function login(page) {
+    const frame = await getPortalFrame(page);
+    console.log('Portal frame found. Starting login...');
 
+    const start = Date.now();
+    let centerSelected = false;
+    while (Date.now() - start < 40000) {
+        centerSelected = await frame.evaluate(() => {
+            const selects = document.querySelectorAll('select');
+            if (selects.length < 2) return false;
+            const c = selects[0];
+            const opt = [...c.options].find((o) => /kota/i.test(o.value + ' ' + o.text));
+            if (!opt) return false;
+            c.value = opt.value;
+            c.dispatchEvent(new Event('input', { bubbles: true }));
+            c.dispatchEvent(new Event('change', { bubbles: true }));
+            return true;
+        });
+        if (centerSelected) break;
+        await wait(400);
+    }
+    if (!centerSelected) throw new Error('Center dropdown did not load.');
+    console.log('Center selected. Waiting for student list...');
+
+    const stuStart = Date.now();
+    let stuSelected = false;
+    while (Date.now() - stuStart < 40000) {
+        stuSelected = await frame.evaluate((studentId) => {
+            const selects = document.querySelectorAll('select');
+            if (selects.length < 2) return false;
+            const s = selects[1];
+            const opt = [...s.options].find((o) => o.text.includes(studentId) || o.value.includes(studentId));
+            if (!opt) return false;
+            s.value = opt.value;
+            s.dispatchEvent(new Event('input', { bubbles: true }));
+            s.dispatchEvent(new Event('change', { bubbles: true }));
+            return true;
+        }, STUDENT_ID);
+        if (stuSelected) break;
+        await wait(350);
+    }
+    if (!stuSelected) throw new Error(`Student ID ${STUDENT_ID} not found.`);
+    console.log('Student selected. Entering password and logging in...');
+
+    await waitForDomQuiet(frame, 500, 3000);
+
+    await frame.evaluate((pwd) => {
+        const passInput = document.querySelector('input[type="password"]');
+        if (!passInput) throw new Error('Password field missing');
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+        if (setter) setter.call(passInput, pwd);
+        else passInput.value = pwd;
+        passInput.dispatchEvent(new Event('input', { bubbles: true }));
+        passInput.dispatchEvent(new Event('change', { bubbles: true }));
+
+        const form = passInput.closest('form');
+        const btns = [...(form || document).querySelectorAll('button, input[type="submit"], input[type="button"]')];
+        const loginBtn = btns.find((b) => /login|sign\s*in/i.test((b.textContent || b.value || '').trim())) || btns[btns.length - 1];
+        if (loginBtn) loginBtn.click();
+    }, PASSWORD);
+
+    const loginStart = Date.now();
+    let fallbackUsed = false;
+    while (Date.now() - loginStart < 35000) {
+        const state = await getPageState(frame);
+        if (!state.onLogin) {
+            console.log('Logged in successfully.');
+            return frame;
+        }
+        if (!fallbackUsed && Date.now() - loginStart > 6000 && !state.busy) {
+            fallbackUsed = true;
+            await frame.evaluate(() => {
+                const passInput = document.querySelector('input[type="password"]');
+                const form = passInput?.closest('form');
+                if (form && typeof form.requestSubmit === 'function') form.requestSubmit();
+            }).catch(() => {});
+        }
+        await wait(400);
+    }
+    throw new Error('Login timed out — check password or portal availability.');
+}
+
+async function openMessFeedback(page, frame) {
+    console.log('Opening Mess Feedback...');
+    const start = Date.now();
+    let lastClick = 0;
+
+    while (Date.now() - start < 35000) {
+        frame = await getPortalFrame(page, 15000);
+        const state = await getPageState(frame);
+        if (state.hasMealSelect) {
+            console.log('Mess Feedback form is open.');
+            await waitForDomQuiet(frame, 700, 4000);
+            return frame;
+        }
+
+        if (!state.busy && Date.now() - lastClick > 3000) {
+            const clicked = await frame.evaluate(() => {
+                const isVisible = (el) => {
+                    if (!el || !el.isConnected) return false;
+                    const s = window.getComputedStyle(el);
+                    if (s.display === 'none' || s.visibility === 'hidden' || s.opacity === '0') return false;
+                    const r = el.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0;
+                };
+                const matches = [...document.querySelectorAll('button, a, div, span, li, p, h1, h2, h3, h4, td')]
+                    .filter((el) => isVisible(el) && /mess\s*feedback/i.test((el.textContent || '').trim()) && el.textContent.trim().length < 80)
+                    .sort((a, b) => a.textContent.length - b.textContent.length);
+
+                if (matches.length === 0) return false;
+                const target = matches[0];
+                const clickable = target.closest('button, a, [onclick], [role="button"], .card, .btn, .nav-item, li') || target;
+                clickable.scrollIntoView({ behavior: 'instant', block: 'center' });
+                clickable.click();
+                return true;
+            }).catch(() => false);
+
+            if (clicked) lastClick = Date.now();
+        }
+        await wait(500);
+    }
+    throw new Error('Could not open Mess Feedback form.');
+}
+
+async function processSingleMeal(frame, meal, dialogState) {
+    const readyStart = Date.now();
+    let targetVal = null;
+    while (Date.now() - readyStart < 35000) {
+        await clearAnyModal(frame);
+        const state = await getPageState(frame);
+        if (!state.busy && state.hasMealSelect && state.hasSubmit) {
+            targetVal = await frame.evaluate((pattern) => {
+                const re = new RegExp(pattern, 'i');
+                const isVisible = (el) => el && el.isConnected && el.getBoundingClientRect().width > 0;
+                const sel = [...document.querySelectorAll('select')].find(
+                    (s) => isVisible(s) && [...s.options].some((o) => /breakfast|lunch|dinner/i.test(o.text + ' ' + o.value))
+                );
+                if (!sel) return null;
+                const opt = [...sel.options].find((o) => !o.disabled && re.test(o.text.trim() + ' ' + o.value.trim()));
+                return opt ? opt.value : null;
+            }, meal.pattern);
+            if (targetVal !== null) break;
+        }
+        await wait(300);
+    }
+    if (targetVal === null) return 'NO_OPTION';
+
+    await waitForDomQuiet(frame, 700, 4000);
+
+    const selectAckBefore = dialogState.count;
+    for (let attempt = 0; attempt < 6; attempt++) {
+        await frame.evaluate((val) => {
+            const isVisible = (el) => el && el.isConnected && el.getBoundingClientRect().width > 0;
+            const sel = [...document.querySelectorAll('select')].find(
+                (s) => isVisible(s) && [...s.options].some((o) => /breakfast|lunch|dinner/i.test(o.text + ' ' + o.value))
+            );
+            if (!sel) return;
+            const opt = [...sel.options].find((o) => o.value === val);
+            if (!opt) return;
+            sel.focus();
+            sel.value = opt.value;
+            sel.selectedIndex = opt.index;
+            opt.selected = true;
+            sel.dispatchEvent(new Event('input', { bubbles: true }));
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+        }, targetVal);
+
+        const waitBusy = Date.now();
+        while (Date.now() - waitBusy < 15000) {
+            const st = await getPageState(frame);
+            if (!st.busy) break;
+            await wait(250);
+        }
+        await waitForDomQuiet(frame, 700, 5000);
+
+        if (dialogState.count > selectAckBefore && classifyMessage(dialogState.lastMsg) === 'ALREADY_DONE') {
+            return 'ALREADY_DONE';
+        }
+        const modalAfterSelect = await clearAnyModal(frame);
+        if (modalAfterSelect.clickedAny && classifyMessage(modalAfterSelect.text) === 'ALREADY_DONE') {
+            return 'ALREADY_DONE';
+        }
+
+        const stAfter = await getPageState(frame);
+        if (stAfter.mealValue === targetVal && !stAfter.busy) break;
+    }
+
+    const stCheck = await getPageState(frame);
+    if (stCheck.mealValue !== targetVal) return 'SELECT_FAILED';
+
+    let prevCount = 0;
+    let stableCount = 0;
+    const starWaitStart = Date.now();
+    while (Date.now() - starWaitStart < 15000) {
+        const st = await getPageState(frame);
+        if (st.busy) {
+            prevCount = 0;
+            await wait(300);
+            continue;
+        }
+        const curCount = await frame.evaluate(() => {
+            const isVisible = (el) => {
+                if (!el || !el.isConnected) return false;
+                const s = window.getComputedStyle(el);
+                return s.display !== 'none' && s.visibility !== 'hidden' && el.getBoundingClientRect().width > 0;
+            };
+            const radioGroups = new Set();
+            document.querySelectorAll('input[type="radio"]').forEach((r) => {
+                radioGroups.add(r.name || r.closest('div, td, li, fieldset')?.id || r);
+            });
+            const starContainers = [...document.querySelectorAll('div, ul, span, td, p')].filter((el) => {
+                if (!isVisible(el)) return false;
+                if (el.querySelector('select, input[type="text"], input[type="checkbox"], input[type="radio"], button')) return false;
+                const kids = [...el.children].filter(isVisible);
+                if (kids.length !== 5) return false;
+                return kids.every(
+                    (c) => /^(i|span|label|svg|a|li)$/i.test(c.tagName) || /star|rate|rating/i.test(c.className || '') || /[★☆]/.test(c.textContent || '')
+                );
+            });
+            const dataThree = [...document.querySelectorAll('[data-rating="3"], [data-value="3"], [data-star="3"]')].filter(isVisible);
+            return Math.max(radioGroups.size, starContainers.length, dataThree.length);
+        });
+        if (curCount > 0 && curCount === prevCount) {
+            stableCount = curCount;
+            break;
+        }
+        prevCount = curCount;
+        await wait(400);
+    }
+    if (stableCount === 0) return 'NO_STARS';
+
+    const fillResult = await frame.evaluate((expectedMealVal) => {
+        const isVisible = (el) => {
+            if (!el || !el.isConnected) return false;
+            const s = window.getComputedStyle(el);
+            return s.display !== 'none' && s.visibility !== 'hidden' && el.getBoundingClientRect().width > 0;
+        };
+
+        const applyStars = () => {
+            let count = 0;
+            const handled = new Set();
+
+            const radioGroups = {};
+            document.querySelectorAll('input[type="radio"]').forEach((r) => {
+                const key = r.name || r.closest('div, td, li, fieldset')?.id || 'g_' + Math.random();
+                (radioGroups[key] = radioGroups[key] || []).push(r);
+            });
+            Object.values(radioGroups).forEach((radios) => {
+                if (radios.length < 3) return;
+                const target = radios.find((r) => r.value === '3') || radios[2];
+                if (target) {
+                    if (!target.checked) {
+                        target.click();
+                        if (!target.checked && target.labels?.[0]) target.labels[0].click();
+                        if (!target.checked) {
+                            target.checked = true;
+                            target.dispatchEvent(new Event('change', { bubbles: true }));
+                        }
+                    }
+                    const box = target.closest('div, ul, span, td, p');
+                    if (box) handled.add(box);
+                    count++;
+                }
+            });
+
+            const containers = [...document.querySelectorAll('div, ul, span, td, p')].filter((el) => {
+                if (handled.has(el) || !isVisible(el)) return false;
+                if (el.querySelector('select, input[type="text"], input[type="checkbox"], input[type="radio"], button')) return false;
+                const kids = [...el.children].filter(isVisible);
+                if (kids.length !== 5) return false;
+                return kids.every(
+                    (c) => /^(i|span|label|svg|a|li)$/i.test(c.tagName) || /star|rate|rating/i.test(c.className || '') || /[★☆]/.test(c.textContent || '')
+                );
+            });
+            containers.forEach((box) => {
+                const kids = [...box.children].filter(isVisible);
+                if (kids[2]) {
+                    kids[2].scrollIntoView({ behavior: 'instant', block: 'center' });
+                    kids[2].click();
+                    handled.add(box);
+                    count++;
+                }
+            });
+
+            document.querySelectorAll('[data-rating="3"], [data-value="3"], [data-star="3"]').forEach((el) => {
+                if (!isVisible(el)) return;
+                for (const h of handled) {
+                    if (h.contains(el)) return;
+                }
+                el.click();
+                count++;
+            });
+
+            return count;
+        };
+
+        const starred = applyStars();
+
+        let cbOk = false;
+        const checkboxes = [...document.querySelectorAll('input[type="checkbox"]')];
+        const cb = checkboxes.find((c) => {
+            const ctx = (c.closest('label, div, p, li, span')?.textContent || '') + ' ' + (c.id || '') + ' ' + (c.name || '');
+            return /mess|location|confirm/i.test(ctx);
+        }) || checkboxes[0];
+
+        if (cb) {
+            if (!cb.checked) {
+                cb.click();
+                if (!cb.checked && cb.labels?.[0]) cb.labels[0].click();
+                if (!cb.checked) {
+                    cb.checked = true;
+                    cb.dispatchEvent(new Event('input', { bubbles: true }));
+                    cb.dispatchEvent(new Event('change', { bubbles: true }));
+                }
+            }
+            cbOk = cb.checked;
+        }
+
+        const sel = [...document.querySelectorAll('select')].find(
+            (s) => isVisible(s) && [...s.options].some((o) => /breakfast|lunch|dinner/i.test(o.text + ' ' + o.value))
+        );
+        return { starred, cbOk, mealStillSelected: Boolean(sel && sel.value === expectedMealVal) };
+    }, targetVal);
+
+    if (!fillResult.mealStillSelected) return 'SELECT_FAILED';
+    await waitForDomQuiet(frame, 450, 2500);
+
+    const ackBefore = dialogState.count;
+    const submitTime = Date.now();
+    console.log(`Submitting ${meal.name} (3★ x ${fillResult.starred}, location: ${fillResult.cbOk})...`);
+
+    const clickedSubmit = await frame.evaluate(() => {
+        const isVisible = (el) => {
+            if (!el || !el.isConnected) return false;
+            const s = window.getComputedStyle(el);
+            return s.display !== 'none' && s.visibility !== 'hidden' && el.getBoundingClientRect().width > 0;
+        };
+        const candidates = [...document.querySelectorAll('button, input[type="submit"], input[type="button"], a.btn, [role="button"]')].filter(isVisible);
+        const btn =
+            candidates.find((b) => /submit\s*feedback/i.test((b.textContent || b.value || '').trim())) ||
+            candidates.find((b) => /^submit$/i.test((b.textContent || b.value || '').trim())) ||
+            candidates.find((b) => /submit/i.test((b.textContent || b.value || '').trim()));
+        if (!btn || btn.disabled) return false;
+        btn.scrollIntoView({ behavior: 'instant', block: 'center' });
+        btn.click();
+        return true;
+    });
+
+    if (!clickedSubmit) return 'NO_SUBMIT_BTN';
+
+    let sawBusy = false;
+    let outcome = 'TIMEOUT';
+
+    while (Date.now() - submitTime < 60000) {
+        await wait(300);
+        const elapsedMs = Date.now() - submitTime;
+
+        if (dialogState.count > ackBefore) {
+            const cls = classifyMessage(dialogState.lastMsg);
+            outcome = cls === 'ERROR' ? 'RETRY_NEEDED' : cls === 'ALREADY_DONE' ? 'ALREADY_DONE' : 'OK';
+            break;
+        }
+
+        const modal = await clearAnyModal(frame);
+        if (modal.clickedAny) {
+            const cls = classifyMessage(modal.text);
+            outcome = cls === 'ERROR' ? 'RETRY_NEEDED' : cls === 'ALREADY_DONE' ? 'ALREADY_DONE' : 'OK';
+            break;
+        }
+
+        const st = await getPageState(frame);
+        if (st.busy) sawBusy = true;
+
+        const silentReset = st.cbChecked === false || (st.hasMealSelect && st.mealValue !== targetVal);
+        if (!st.busy && silentReset && elapsedMs > 1000) {
+            outcome = 'OK';
+            break;
+        }
+
+        if (sawBusy && !st.busy && elapsedMs > 1500) {
+            await wait(1000);
+            if (dialogState.count > ackBefore) {
+                const cls = classifyMessage(dialogState.lastMsg);
+                outcome = cls === 'ERROR' ? 'RETRY_NEEDED' : cls === 'ALREADY_DONE' ? 'ALREADY_DONE' : 'OK';
+                break;
+            }
+            const postModal = await clearAnyModal(frame);
+            if (postModal.clickedAny) {
+                const cls = classifyMessage(postModal.text);
+                outcome = cls === 'ERROR' ? 'RETRY_NEEDED' : cls === 'ALREADY_DONE' ? 'ALREADY_DONE' : 'OK';
+                break;
+            }
+            outcome = 'OK';
+            break;
+        }
+
+        if (!sawBusy && elapsedMs >= 10000 && st.hasSubmit && st.mealValue === targetVal) {
+            outcome = 'RETRY_NEEDED';
+            break;
+        }
+    }
+
+    await clearAnyModal(frame);
+    const coolStart = Date.now();
+    while (Date.now() - coolStart < 20000) {
+        const st = await getPageState(frame);
+        if (!st.busy) break;
+        await wait(300);
+    }
+    await waitForDomQuiet(frame, 1000, 8000);
+    await clearAnyModal(frame);
+
+    return outcome;
+}
+
+(async () => {
     const browser = await chromium.launch({ headless: true });
     const context = await browser.newContext({
         timezoneId: 'Asia/Kolkata',
@@ -743,4 +732,3 @@ async function processSingleMeal(frame, meal, dialogState) {
         await browser.close();
     }
 })();
-)();
