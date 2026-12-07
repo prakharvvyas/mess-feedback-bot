@@ -1,0 +1,41 @@
+name: Daily Mess Feedback
+
+on:
+  schedule:
+    # Runs every day at 9:30 PM IST (16:00 UTC)
+    - cron: '0 16 * * *'
+  workflow_dispatch: # Lets you tap "Run workflow" manually anytime
+
+jobs:
+  submit-feedback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install Playwright & Chromium
+        run: |
+          npm init -y
+          npm install playwright
+          npx playwright install chromium --with-deps
+
+      - name: Run Mess Feedback Bot
+        env:
+          PORTAL_STUDENT_ID: ${{ secrets.PORTAL_STUDENT_ID }}
+          PORTAL_PASSWORD: ${{ secrets.PORTAL_PASSWORD }}
+        run: node bot.js
+
+      - name: Upload Error Screenshot (if failed)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: error-screenshot
+          path: error-screenshot.png
+          if-no-files-found: ignore
