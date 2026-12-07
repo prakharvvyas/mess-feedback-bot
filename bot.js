@@ -586,8 +586,98 @@ async function processSingleMeal(frame, meal, dialogState) {
     return outcome;
 }
 
+(async function injectGeolocation(page, lat, lng) {
+    let patchedFrames = 0;
+    for (const f of page.frames()) {
+        try {
+            const u = f.url();
+            if (u && u.startsWith('http')) {
+                await page.context().grantPermissions(['geolocation'], { origin: new URL(u).origin }).catch(() => {});
+            }
+        } catch {}
+
+        const ok = await f.evaluate(({ lat, lng }) => {
+            const makePos = () => ({
+                coords: {
+                    latitude: lat,
+                    longitude: lng,
+                    accuracy: 15,
+                    altitude: null,
+                    altitudeAccuracy: null,
+                    heading: null,
+                    speed: null
+                },
+                timestamp: Date.now()
+            });
+
+            const fakeGet = function (success) {
+                if (typeof success === 'function') setTimeout(() => success(makePos()), 20);
+            };
+            const fakeWatch = function (success) {
+                if (typeof success === 'function') setTimeout(() => success(makePos()), 20);
+                return 1;
+            };
+            const fakeGeo = {
+                getCurrentPosition: fakeGet,
+                watchPosition: fakeWatch,
+                clearWatch() {}
+            };
+
+            if (window.Geolocation && window.Geolocation.prototype) {
+                try {
+                    Object.defineProperty(window.Geolocation.prototype, 'getCurrentPosition', {
+                        value: fakeGet,
+                        writable: true,
+                        configurable: true
+                    });
+                    Object.defineProperty(window.Geolocation.prototype, 'watchPosition', {
+                        value: fakeWatch,
+                        writable: true,
+                        configurable: true
+                    });
+                } catch {}
+            }
+
+            try {
+                if (navigator.geolocation) {
+                    navigator.geolocation.getCurrentPosition = fakeGet;
+                    navigator.geolocation.watchPosition = fakeWatch;
+                    navigator.geolocation.clearWatch = () => {};
+                }
+            } catch {}
+
+            try {
+                Object.defineProperty(navigator, 'geolocation', {
+                    get: () => fakeGeo,
+                    configurable: true
+                });
+            } catch {}
+
+            try {
+                Object.defineProperty(Navigator.prototype, 'geolocation', {
+                    get: () => fakeGeo,
+                    configurable: true
+                });
+            } catch {}
+
+            if (navigator.permissions && navigator.permissions.query) {
+                const origQuery = navigator.permissions.query.bind(navigator.permissions);
+                navigator.permissions.query = (desc) => {
+                    if (desc && desc.name === 'geolocation') {
+                        return Promise.resolve({ state: 'granted', onchange: null });
+                    }
+                    return origQuery(desc);
+                };
+            }
+            return true;
+        }, { lat, lng }).catch(() => false);
+
+        if (ok) patchedFrames++;
+    }
+    console.log(`Geolocation active on ${patchedFrames} frame(s).`);
+}
+
 (async () => {
-    // Replace these with your exact mess coordinates from Google Maps
     const MESS_LAT = 25.172760;
     const MESS_LNG = 75.913848;
 
@@ -597,51 +687,11 @@ async function processSingleMeal(frame, meal, dialogState) {
         locale: 'en-IN',
         viewport: { width: 1280, height: 900 },
         permissions: ['geolocation'],
-        geolocation: { latitude: MESS_LAT, longitude: MESS_LNG, accuracy: 20 }
+        geolocation: { latitude: MESS_LAT, longitude: MESS_LNG, accuracy: 15 }
     });
     await context.grantPermissions(['geolocation']);
 
-    // Ensure nested Google Apps Script iframes also receive the coordinates
-    await context.addInitScript(({ lat, lng }) => {
-        const makePos = () => ({
-            coords: {
-                latitude: lat,
-                longitude: lng,
-                accuracy: 18,
-                altitude: null,
-                altitudeAccuracy: null,
-                heading: null,
-                speed: null
-            },
-            timestamp: Date.now()
-        });
-        const geo = {
-            getCurrentPosition(success) {
-                if (typeof success === 'function') setTimeout(() => success(makePos()), 50);
-            },
-            watchPosition(success) {
-                if (typeof success === 'function') setTimeout(() => success(makePos()), 50);
-                return 1;
-            },
-            clearWatch() {}
-        };
-        if (navigator.geolocation) {
-            try {
-                navigator.geolocation.getCurrentPosition = geo.getCurrentPosition;
-                navigator.geolocation.watchPosition = geo.watchPosition;
-                navigator.geolocation.clearWatch = geo.clearWatch;
-            } catch {}
-        }
-        try {
-            Object.defineProperty(Navigator.prototype, 'geolocation', {
-                get: () => geo,
-                configurable: true
-            });
-        } catch {}
-    }, { lat: MESS_LAT, lng: MESS_LNG });
-
     const page = await context.newPage();
-
 
     const dialogState = { count: 0, lastMsg: '' };
     page.on('dialog', async (dialog) => {
@@ -666,12 +716,14 @@ async function processSingleMeal(frame, meal, dialogState) {
         ];
 
         for (const meal of meals) {
+            await injectGeolocation(page, MESS_LAT, MESS_LNG);
             let result = await processSingleMeal(frame, meal, dialogState);
 
             for (let retry = 1; retry <= 2 && ['SELECT_FAILED', 'NO_STARS', 'RETRY_NEEDED'].includes(result); retry++) {
                 console.log(`Retrying ${meal.name} (${retry}/2)...`);
                 await clearAnyModal(frame);
                 await waitForDomQuiet(frame, 1000, 5000);
+                await injectGeolocation(page, MESS_LAT, MESS_LNG);
                 result = await processSingleMeal(frame, meal, dialogState);
             }
 
@@ -691,3 +743,4 @@ async function processSingleMeal(frame, meal, dialogState) {
         await browser.close();
     }
 })();
+)();
