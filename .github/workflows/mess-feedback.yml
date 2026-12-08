@@ -9,7 +9,7 @@ on:
 jobs:
   submit-feedback:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
@@ -30,4 +30,15 @@ jobs:
         env:
           PORTAL_STUDENT_ID: ${{ secrets.PORTAL_STUDENT_ID }}
           PORTAL_PASSWORD: ${{ secrets.PORTAL_PASSWORD }}
-        run: node bot.js
+        run: |
+          for i in 1 2 3; do
+            echo "Attempt $i of 3..."
+            if node bot.js; then
+              exit 0
+            fi
+            if [ "$i" -lt 3 ]; then
+              echo "Attempt $i failed. Waiting 90 seconds before retry..."
+              sleep 90
+            fi
+          done
+          exit 1
