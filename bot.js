@@ -6,14 +6,15 @@ const PASSWORD = process.env.PORTAL_PASSWORD;
 const MESS_LAT = 25.172760;
 const MESS_LNG = 75.913848;
 
+// Edit any number (1 to 5) to customize ratings for each meal on each day
 const DAILY_RATINGS = {
-    Monday: 4,
-    Tuesday: 3,
-    Wednesday: 3,
-    Thursday: 4,
-    Friday: 3,
-    Saturday: 3,
-    Sunday: 5
+    Monday:    { Breakfast: 4, Lunch: 4, 'Evening Snacks': 4, Dinner: 4 },
+    Tuesday:   { Breakfast: 3, Lunch: 3, 'Evening Snacks': 3, Dinner: 3 },
+    Wednesday: { Breakfast: 3, Lunch: 3, 'Evening Snacks': 3, Dinner: 3 },
+    Thursday:  { Breakfast: 4, Lunch: 4, 'Evening Snacks': 4, Dinner: 4 },
+    Friday:    { Breakfast: 3, Lunch: 3, 'Evening Snacks': 3, Dinner: 3 },
+    Saturday:  { Breakfast: 3, Lunch: 3, 'Evening Snacks': 3, Dinner: 3 },
+    Sunday:    { Breakfast: 5, Lunch: 5, 'Evening Snacks': 5, Dinner: 5 }
 };
 
 if (!STUDENT_ID || !PASSWORD) {
@@ -23,13 +24,23 @@ if (!STUDENT_ID || !PASSWORD) {
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function getTodayRatingIST() {
+function getTodayScheduleIST() {
     const dayName = new Intl.DateTimeFormat('en-US', {
         weekday: 'long',
         timeZone: 'Asia/Kolkata'
     }).format(new Date());
-    const stars = DAILY_RATINGS[dayName] || 3;
-    return { dayName, stars };
+    const dayConfig = DAILY_RATINGS[dayName];
+    return { dayName, dayConfig };
+}
+
+function getMealStars(dayConfig, mealName) {
+    let raw = 3;
+    if (typeof dayConfig === 'number') {
+        raw = dayConfig;
+    } else if (dayConfig && typeof dayConfig[mealName] === 'number') {
+        raw = dayConfig[mealName];
+    }
+    return Math.min(5, Math.max(1, Math.round(raw)));
 }
 
 function classifyMessage(msg) {
@@ -691,8 +702,16 @@ async function processSingleMeal(frame, meal, dialogState, targetStars) {
 }
 
 (async () => {
-    const { dayName, stars } = getTodayRatingIST();
-    console.log(`Today (IST): ${dayName} -> Applying ${stars}★ to every section.`);
+    const { dayName, dayConfig } = getTodayScheduleIST();
+    const meals = [
+        { name: 'Breakfast', pattern: 'breakfast' },
+        { name: 'Lunch', pattern: 'lunch' },
+        { name: 'Evening Snacks', pattern: 'evening|snack' },
+        { name: 'Dinner', pattern: 'dinner' }
+    ];
+
+    const planSummary = meals.map((m) => `${m.name}: ${getMealStars(dayConfig, m.name)}★`).join(' | ');
+    console.log(`Today (IST): ${dayName} -> ${planSummary}`);
 
     const browser = await chromium.launch({ headless: true });
     const context = await browser.newContext({
@@ -721,33 +740,27 @@ async function processSingleMeal(frame, meal, dialogState, targetStars) {
         let frame = await login(page);
         frame = await openMessFeedback(page, frame);
 
-        const meals = [
-            { name: 'Breakfast', pattern: 'breakfast' },
-            { name: 'Lunch', pattern: 'lunch' },
-            { name: 'Evening Snacks', pattern: 'evening|snack' },
-            { name: 'Dinner', pattern: 'dinner' }
-        ];
-
         for (const meal of meals) {
+            const mealStars = getMealStars(dayConfig, meal.name);
             await injectGeolocation(page, MESS_LAT, MESS_LNG);
-            let result = await processSingleMeal(frame, meal, dialogState, stars);
+            let result = await processSingleMeal(frame, meal, dialogState, mealStars);
 
             for (let retry = 1; retry <= 2 && ['SELECT_FAILED', 'NO_STARS', 'RETRY_NEEDED'].includes(result); retry++) {
                 console.log(`Retrying ${meal.name} (${retry}/2)...`);
                 await clearAnyModal(frame);
                 await waitForDomQuiet(frame, 1000, 5000);
                 await injectGeolocation(page, MESS_LAT, MESS_LNG);
-                result = await processSingleMeal(frame, meal, dialogState, stars);
+                result = await processSingleMeal(frame, meal, dialogState, mealStars);
             }
 
             if (result === 'OK' || result === 'ALREADY_DONE') {
-                console.log(`✅ ${meal.name} (${stars}★): ${result}`);
+                console.log(`✅ ${meal.name} (${mealStars}★): ${result}`);
             } else {
                 throw new Error(`${meal.name} failed with status: ${result}`);
             }
         }
 
-        console.log(`🎉 All 4 meals submitted successfully with ${stars}★ (${dayName})!`);
+        console.log(`🎉 All 4 meals submitted successfully for ${dayName} (${planSummary})!`);
     } catch (err) {
         console.error('❌ Run failed:', err.message);
         await page.screenshot({ path: 'error-screenshot.png', fullPage: true }).catch(() => {});
