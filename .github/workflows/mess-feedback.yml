@@ -31,11 +31,3 @@ jobs:
           PORTAL_STUDENT_ID: ${{ secrets.PORTAL_STUDENT_ID }}
           PORTAL_PASSWORD: ${{ secrets.PORTAL_PASSWORD }}
         run: node bot.js
-
-      - name: Upload Error Screenshot (if failed)
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: error-screenshot
-          path: error-screenshot.png
-          if-no-files-found: ignore
