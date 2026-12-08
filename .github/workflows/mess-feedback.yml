@@ -2,8 +2,8 @@ name: Daily Mess Feedback
 
 on:
   schedule:
-    # Runs every day at 9:30 PM IST (16:00 UTC)
-    - cron: '0 16 * * *'
+    # Runs every day at 8:30 PM IST (15:00 UTC)
+    - cron: '0 15 * * *'
   workflow_dispatch: # Lets you tap "Run workflow" manually anytime
 
 jobs:
