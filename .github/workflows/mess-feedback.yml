@@ -2,9 +2,9 @@ name: Daily Mess Feedback
 
 on:
   schedule:
-    # Runs every day at 8:30 PM IST (15:00 UTC)
-    - cron: '0 15 * * *'
-  workflow_dispatch: # Lets you tap "Run workflow" manually anytime
+    # Runs every day at 8:27 PM IST (14:57 UTC — avoids :00 UTC queue drops)
+    - cron: '57 14 * * *'
+  workflow_dispatch:
 
 jobs:
   submit-feedback:
@@ -13,18 +13,18 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
-          node-version: 20
+          node-version: 24
 
       - name: Install Playwright & Chromium
         run: |
           npm init -y
           npm install playwright
-          npx playwright install chromium --with-deps
+          npx playwright install chromium --only-shell
 
       - name: Run Mess Feedback Bot
         env:
