@@ -2,14 +2,15 @@ name: Daily Mess Feedback
 
 on:
   schedule:
-    # Runs every day at 8:27 PM IST (14:57 UTC — avoids :00 UTC queue drops)
-    - cron: '57 14 * * *'
+    # Triggers ~19 mins early (7:08 PM IST / 13:38 UTC) at an off-peak minute
+    # to absorb GitHub's cron queue delay, then holds until exact 7:27:00 PM IST
+    - cron: '38 13 * * *'
   workflow_dispatch:
 
 jobs:
   submit-feedback:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
@@ -20,11 +21,34 @@ jobs:
         with:
           node-version: 24
 
+      - name: Cache Playwright & Chromium
+        id: cache-playwright
+        uses: actions/cache@v4
+        with:
+          path: |
+            node_modules
+            ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-v1
+
       - name: Install Playwright & Chromium
+        if: steps.cache-playwright.outputs.cache-hit != 'true'
         run: |
           npm init -y
           npm install playwright
           npx playwright install chromium --only-shell
+
+      - name: Wait until exact 7:27:00 PM IST
+        if: github.event_name == 'schedule'
+        run: |
+          TARGET=$(date -u -d "13:57:00" +%s)
+          NOW=$(date -u +%s)
+          DIFF=$((TARGET - NOW))
+          if [ "$DIFF" -gt 0 ] && [ "$DIFF" -lt 1800 ]; then
+            echo "Ready early. Waiting ${DIFF}s until 7:27:00 PM IST..."
+            sleep "$DIFF"
+          else
+            echo "Target time reached/passed (diff=${DIFF}s). Running immediately."
+          fi
 
       - name: Run Mess Feedback Bot
         env:
