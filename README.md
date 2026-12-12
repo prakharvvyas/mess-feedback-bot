@@ -1,5 +1,7 @@
 # Kota VPRP Mess Feedback Bot
 
+Use the other repo "mess-feedback-cron" for it to trigger automatically at sharp "scheduled time" this one is good for manual run only automation doesn't run properly always use this repo for manual trigger
+
 Automatically submits daily mess feedback via GitHub Actions.
 
 ## Setup (2 Minutes)
